@@ -1,0 +1,1035 @@
+<!DOCTYPE html>
+<html lang="pl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
+<title>Pigeon RPG: Mobile Edition</title>
+<style>
+  html, body {
+    margin: 0; padding: 0; width: 100%; height: 100%;
+    overflow: hidden; background: #141414;
+    touch-action: none; -webkit-user-select: none; user-select: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+  canvas { display: block; width: 100%; height: 100%; }
+</style>
+</head>
+<body>
+<canvas id="game"></canvas>
+<script>
+(function () {
+"use strict";
+
+// ============================================================
+// KANWA / SKALOWANIE
+// ============================================================
+const canvas = document.getElementById("game");
+const ctx = canvas.getContext("2d");
+ctx.imageSmoothingEnabled = false;
+
+let W = window.innerWidth, H = window.innerHeight;
+let DPR = Math.max(1, window.devicePixelRatio || 1);
+
+function resize() {
+  W = window.innerWidth; H = window.innerHeight;
+  DPR = Math.max(1, window.devicePixelRatio || 1);
+  canvas.width = Math.floor(W * DPR);
+  canvas.height = Math.floor(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  ctx.imageSmoothingEnabled = false;
+}
+window.addEventListener("resize", resize);
+window.addEventListener("orientationchange", resize);
+resize();
+
+// ============================================================
+// STAŁE ŚWIATA
+// ============================================================
+const TILE_SIZE = 64;
+const WORLD_W = 2400, WORLD_H = 1800;
+
+const COLORS = {
+  G: "#969696", W: "#ffffff", B: "#000000",
+  O: "#ffa500", R: "#ff6464", M: "#c8b4ff",
+  C: "#323232", Y: "#ffd700", K: "#8b4513",
+  GR: "#228b22", DR: "#145a14", BLU: "#50aaff",
+  PUR: "#b450dc",
+};
+
+function rnd(a, b) { return Math.random() * (b - a) + a; }
+function rndInt(a, b) { return Math.floor(rnd(a, b + 1)); }
+function choice(arr) { return arr[Math.floor(Math.random() * arr.length)]; }
+function clamp(v, lo, hi) { return Math.max(lo, Math.min(v, hi)); }
+
+// ============================================================
+// PIXEL ART GENERATOR (identyczny styl co wersja PC)
+// ============================================================
+function createSprite(pattern, colors, scale) {
+  const h = pattern.length, w = pattern[0].length;
+  const c = document.createElement("canvas");
+  c.width = w * scale; c.height = h * scale;
+  const cctx = c.getContext("2d");
+  cctx.imageSmoothingEnabled = false;
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      const ch = pattern[y][x];
+      if (ch !== ".") {
+        cctx.fillStyle = colors[ch] || "#ffffff";
+        cctx.fillRect(x * scale, y * scale, scale, scale);
+      }
+    }
+  }
+  return c;
+}
+
+const PIGEON_PATTERN = ["....GGGG....", "...GWWWG....", "...GBBWG....", "...GWWWG..OO", ".GGGGGGGGGG.", "..GGGGGGGG..", "...RR..RR..."];
+const KIWI_PATTERN = ["..KKKKK..", ".KKKKKKK.", "KKK.K.KKK", "KKKKKKKKK", "KKKKKKKKK", ".KKK.KKK.", "..RR.RR.."];
+const RAT_PATTERN = ["..CCC..", ".CCCCC.", "CCCBCBCC", "CCCCCCCC", ".CC.CC."];
+const FEATHER_PATTERN = ["...W...", "..WWW..", ".WWWWW.", "WWWWWWW", ".WWWWW.", "..WWW..", "...G..."];
+const KEY_PATTERN = ["YY...", "YY.YY", "YY.YY", "YYYYY", "YY.Y.", "YY..."];
+
+const imgPigeon = createSprite(PIGEON_PATTERN, COLORS, 5);
+const imgKiwi = createSprite(KIWI_PATTERN, COLORS, 6);
+const imgRat = createSprite(RAT_PATTERN, COLORS, 5);
+const imgFeather = createSprite(FEATHER_PATTERN, COLORS, 4);
+const imgKey = createSprite(KEY_PATTERN, COLORS, 5);
+
+const imgRatElite = document.createElement("canvas");
+imgRatElite.width = imgRat.width * 2; imgRatElite.height = imgRat.height * 2;
+{
+  const c2 = imgRatElite.getContext("2d");
+  c2.imageSmoothingEnabled = false;
+  c2.drawImage(imgRat, 0, 0, imgRatElite.width, imgRatElite.height);
+}
+
+const imgCrumb = document.createElement("canvas");
+imgCrumb.width = 20; imgCrumb.height = 20;
+{
+  const cc = imgCrumb.getContext("2d");
+  cc.fillStyle = COLORS.Y;
+  cc.beginPath(); cc.arc(10, 10, 10, 0, Math.PI * 2); cc.fill();
+}
+
+const imgGrass = document.createElement("canvas");
+imgGrass.width = TILE_SIZE; imgGrass.height = TILE_SIZE;
+{
+  const gc = imgGrass.getContext("2d");
+  gc.fillStyle = COLORS.GR;
+  gc.fillRect(0, 0, TILE_SIZE, TILE_SIZE);
+  gc.fillStyle = COLORS.DR;
+  for (let i = 0; i < 6; i++) {
+    gc.beginPath();
+    gc.arc(rndInt(4, TILE_SIZE - 4), rndInt(4, TILE_SIZE - 4), 3, 0, Math.PI * 2);
+    gc.fill();
+  }
+}
+
+// ============================================================
+// HELPERY WIZUALNE
+// ============================================================
+function drawBar(x, y, w, h, value, maxValue, fg, bg, border) {
+  bg = bg || "#282828"; border = border || "#ffffff";
+  value = clamp(value, 0, maxValue);
+  ctx.fillStyle = bg; ctx.fillRect(x, y, w, h);
+  if (maxValue > 0) {
+    ctx.fillStyle = fg;
+    ctx.fillRect(x, y, w * value / maxValue, h);
+  }
+  ctx.strokeStyle = border; ctx.lineWidth = 2;
+  ctx.strokeRect(x, y, w, h);
+}
+
+function rectsOverlap(a, b) {
+  return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+}
+
+// ============================================================
+// CZĄSTECZKI I TEKST UNOSZĄCY SIĘ
+// ============================================================
+let particles = [];
+let floatingTexts = [];
+
+function spawnParticles(x, y, color, count, speed) {
+  count = count || 10; speed = speed || 3;
+  for (let i = 0; i < count; i++) {
+    const ang = rnd(0, Math.PI * 2);
+    const spd = rnd(1, speed);
+    particles.push({
+      x, y, vx: Math.cos(ang) * spd, vy: Math.sin(ang) * spd,
+      life: rndInt(20, 40), color, size: rndInt(2, 5),
+    });
+  }
+}
+
+function spawnText(x, y, text, color) {
+  floatingTexts.push({ x, y, text, life: 45, color: color || "#ffffff" });
+}
+
+function updateAndDrawParticles(camX, camY) {
+  for (let i = particles.length - 1; i >= 0; i--) {
+    const p = particles[i];
+    p.x += p.vx; p.y += p.vy; p.vy += 0.1; p.life--;
+    if (p.life <= 0) { particles.splice(i, 1); continue; }
+    ctx.fillStyle = p.color;
+    ctx.beginPath();
+    ctx.arc(p.x - camX, p.y - camY, p.size, 0, Math.PI * 2);
+    ctx.fill();
+  }
+  ctx.font = "bold 15px 'Courier New', monospace";
+  for (let i = floatingTexts.length - 1; i >= 0; i--) {
+    const t = floatingTexts[i];
+    t.y -= 0.7; t.life--;
+    if (t.life <= 0) { floatingTexts.splice(i, 1); continue; }
+    ctx.fillStyle = t.color;
+    ctx.fillText(t.text, t.x - camX, t.y - camY);
+  }
+}
+
+// ============================================================
+// EKRAN SHAKE
+// ============================================================
+let shakeTimer = 0, shakeStrength = 0;
+function triggerShake(strength, duration) {
+  shakeStrength = strength || 8; shakeTimer = duration || 10;
+}
+function getShakeOffset() {
+  if (shakeTimer > 0) {
+    shakeTimer--;
+    return [rndInt(-shakeStrength, shakeStrength), rndInt(-shakeStrength, shakeStrength)];
+  }
+  return [0, 0];
+}
+
+// ============================================================
+// KLASY
+// ============================================================
+class Player {
+  constructor(x, y) {
+    this.x = x; this.y = y; this.w = 50; this.h = 50;
+    this.baseSpeed = 6; this.speed = this.baseSpeed;
+    this.maxHp = 100; this.hp = this.maxHp;
+    this.invincibleTimer = 0;
+    this.shieldActive = false;
+    this.speedBoostTimer = 0;
+    this.bob = 0; this.facing = 1;
+  }
+  rect() { return { x: this.x, y: this.y, w: this.w, h: this.h }; }
+  move(mv, walls) {
+    let dx = 0, dy = 0;
+    if (mv.x !== 0 || mv.y !== 0) {
+      dx = mv.x * this.speed;
+      dy = mv.y * this.speed;
+      if (dx > 0) this.facing = 1;
+      if (dx < 0) this.facing = -1;
+    }
+    const moving = dx !== 0 || dy !== 0;
+    this.bob = moving ? this.bob + 0.3 : 0;
+
+    this.x += dx;
+    let r = this.rect();
+    for (const w of walls) {
+      if (rectsOverlap(r, w)) {
+        if (dx > 0) this.x = w.x - this.w;
+        if (dx < 0) this.x = w.x + w.w;
+        r = this.rect();
+      }
+    }
+    this.y += dy;
+    r = this.rect();
+    for (const w of walls) {
+      if (rectsOverlap(r, w)) {
+        if (dy > 0) this.y = w.y - this.h;
+        if (dy < 0) this.y = w.y + w.h;
+        r = this.rect();
+      }
+    }
+    this.x = clamp(this.x, 0, WORLD_W - this.w);
+    this.y = clamp(this.y, 0, WORLD_H - this.h);
+  }
+  updateTimers() {
+    if (this.invincibleTimer > 0) this.invincibleTimer--;
+    if (this.speedBoostTimer > 0) {
+      this.speedBoostTimer--;
+      this.speed = this.baseSpeed * 1.8;
+    } else {
+      this.speed = this.baseSpeed;
+    }
+  }
+  takeDamage(amount) {
+    if (this.invincibleTimer > 0) return;
+    if (this.shieldActive) {
+      this.shieldActive = false;
+      spawnText(this.x + this.w / 2, this.y, "SHIELD BLOCK!", "#78c8ff");
+      triggerShake(4, 6);
+      return;
+    }
+    this.hp -= amount;
+    this.invincibleTimer = 45;
+    triggerShake(6, 8);
+    spawnParticles(this.x + this.w / 2, this.y + this.h / 2, COLORS.R, 12);
+  }
+}
+
+class Enemy {
+  constructor(x, y, opts) {
+    opts = opts || {};
+    const elite = !!opts.elite;
+    const size = elite ? 56 : 40;
+    this.x = x; this.y = y; this.w = size; this.h = size;
+    this.hp = opts.hp !== undefined ? opts.hp : 30;
+    this.speed = opts.speed !== undefined ? opts.speed : 2.2;
+    this.dmg = opts.dmg !== undefined ? opts.dmg : 1;
+    this.elite = elite;
+    this.dir = { x: choice([-1, 1]), y: choice([-1, 1]) };
+    this.wanderTimer = rndInt(30, 90);
+    this.hitFlash = 0;
+  }
+  rect() { return { x: this.x, y: this.y, w: this.w, h: this.h }; }
+  update(player, walls) {
+    const dvx = (player.x + player.w / 2) - (this.x + this.w / 2);
+    const dvy = (player.y + player.h / 2) - (this.y + this.h / 2);
+    const dist = Math.hypot(dvx, dvy);
+    const chaseRange = this.elite ? 340 : 260;
+    if (dist < chaseRange) {
+      if (dist > 0) this.dir = { x: dvx / dist, y: dvy / dist };
+    } else {
+      this.wanderTimer--;
+      if (this.wanderTimer <= 0) {
+        this.wanderTimer = rndInt(30, 90);
+        let dx = rnd(-1, 1), dy = rnd(-1, 1);
+        const len = Math.hypot(dx, dy);
+        if (len > 0) { dx /= len; dy /= len; }
+        this.dir = { x: dx, y: dy };
+      }
+    }
+    this.x += this.dir.x * this.speed;
+    this.y += this.dir.y * this.speed;
+    this.x = clamp(this.x, 0, WORLD_W - this.w);
+    this.y = clamp(this.y, 0, WORLD_H - this.h);
+    if (this.hitFlash > 0) this.hitFlash--;
+    if (rectsOverlap(this.rect(), player.rect())) {
+      player.takeDamage(this.dmg);
+    }
+  }
+}
+
+class PowerUp {
+  constructor(x, y, kind) {
+    this.x = x; this.y = y; this.w = 30; this.h = 30; this.kind = kind;
+  }
+  rect() { return { x: this.x, y: this.y, w: this.w, h: this.h }; }
+  draw(camX, camY) {
+    const x = this.x - camX, y = this.y - camY;
+    if (this.kind === "speed") {
+      ctx.fillStyle = COLORS.Y;
+      ctx.beginPath();
+      ctx.moveTo(x + 15, y); ctx.lineTo(x + 5, y + 17); ctx.lineTo(x + 15, y + 12);
+      ctx.lineTo(x + 8, y + 30); ctx.lineTo(x + 28, y + 10); ctx.lineTo(x + 17, y + 15);
+      ctx.closePath(); ctx.fill();
+    } else if (this.kind === "shield") {
+      ctx.strokeStyle = COLORS.BLU; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.arc(x + 15, y + 15, 15, 0, Math.PI * 2); ctx.stroke();
+      ctx.fillStyle = COLORS.BLU;
+      ctx.beginPath(); ctx.arc(x + 15, y + 15, 8, 0, Math.PI * 2); ctx.fill();
+    } else if (this.kind === "heal") {
+      ctx.fillStyle = COLORS.R;
+      ctx.fillRect(x + 12, y, 6, 30);
+      ctx.fillRect(x, y + 12, 30, 6);
+    }
+  }
+}
+
+class Projectile {
+  constructor(x, y, vx, vy) {
+    this.x = x; this.y = y; this.vx = vx; this.vy = vy;
+    this.radius = 8; this.life = 180;
+  }
+  update() { this.x += this.vx; this.y += this.vy; this.life--; }
+  rect() { return { x: this.x - this.radius, y: this.y - this.radius, w: this.radius * 2, h: this.radius * 2 }; }
+}
+
+// ============================================================
+// ŚWIAT
+// ============================================================
+function buildWorld() {
+  const walls = [];
+  for (let i = 0; i < WORLD_W; i += TILE_SIZE) {
+    walls.push({ x: i, y: 0, w: TILE_SIZE, h: TILE_SIZE });
+    walls.push({ x: i, y: WORLD_H - TILE_SIZE, w: TILE_SIZE, h: TILE_SIZE });
+  }
+  for (let j = 0; j < WORLD_H; j += TILE_SIZE) {
+    walls.push({ x: 0, y: j, w: TILE_SIZE, h: TILE_SIZE });
+    walls.push({ x: WORLD_W - TILE_SIZE, y: j, w: TILE_SIZE, h: TILE_SIZE });
+  }
+  const obstacles = [];
+  for (let i = 0; i < 25; i++) {
+    const ox = rndInt(3, Math.floor(WORLD_W / TILE_SIZE) - 3) * TILE_SIZE;
+    const oy = rndInt(3, Math.floor(WORLD_H / TILE_SIZE) - 3) * TILE_SIZE;
+    obstacles.push({ x: ox, y: oy, w: TILE_SIZE, h: TILE_SIZE });
+  }
+  return { walls, obstacles };
+}
+
+// Gniazdo przesuniete wyzej (bylo za blisko dolnej krawedzi mapy -
+// brama nie miala miejsca do podejscia, gracz utykal na krawedzi swiata)
+const NEST_X = 1950, NEST_Y = 1150, NEST_W = 340, NEST_H = 300;
+
+function buildNestWalls() {
+  const nestWalls = [];
+  const gapStart = NEST_X + NEST_W / 2 - TILE_SIZE;
+  for (let x = NEST_X; x < NEST_X + NEST_W; x += TILE_SIZE) {
+    nestWalls.push({ x, y: NEST_Y, w: TILE_SIZE, h: TILE_SIZE });
+  }
+  for (let y = NEST_Y; y < NEST_Y + NEST_H; y += TILE_SIZE) {
+    nestWalls.push({ x: NEST_X, y, w: TILE_SIZE, h: TILE_SIZE });
+    nestWalls.push({ x: NEST_X + NEST_W - TILE_SIZE, y, w: TILE_SIZE, h: TILE_SIZE });
+  }
+  for (let x = NEST_X; x < NEST_X + NEST_W; x += TILE_SIZE) {
+    if (x >= gapStart && x < gapStart + TILE_SIZE * 2) continue;
+    nestWalls.push({ x, y: NEST_Y + NEST_H - TILE_SIZE, w: TILE_SIZE, h: TILE_SIZE });
+  }
+  return nestWalls;
+}
+
+function buildGate() {
+  const gapStart = NEST_X + NEST_W / 2 - TILE_SIZE;
+  return [
+    { x: gapStart, y: NEST_Y + NEST_H - TILE_SIZE, w: TILE_SIZE, h: TILE_SIZE },
+    { x: gapStart + TILE_SIZE, y: NEST_Y + NEST_H - TILE_SIZE, w: TILE_SIZE, h: TILE_SIZE },
+  ];
+}
+
+function makeFeathers() {
+  const spots = [
+    [TILE_SIZE * 3, TILE_SIZE * 3],
+    [WORLD_W - TILE_SIZE * 5, TILE_SIZE * 3],
+    [TILE_SIZE * 3, WORLD_H - TILE_SIZE * 6],
+  ];
+  return spots.map(([sx, sy]) => ({ x: sx, y: sy, w: 28, h: 28 }));
+}
+
+function makeKey() { return { x: 1150, y: 1600, w: 28, h: 34 }; }
+
+function makeEliteGuards() {
+  const kx = 1150, ky = 1600;
+  return [
+    new Enemy(kx - 120, ky, { hp: 90, speed: 2.6, dmg: 3, elite: true }),
+    new Enemy(kx + 140, ky + 60, { hp: 90, speed: 2.6, dmg: 3, elite: true }),
+  ];
+}
+
+let walls, obstacles, nestWalls, gate, player, hiddenCrumbs, enemies, powerups, feathers, keyItem, eliteGuards;
+
+function newGame() {
+  const w = buildWorld();
+  walls = w.walls; obstacles = w.obstacles;
+  nestWalls = buildNestWalls();
+  gate = buildGate();
+  player = new Player(150, 150);
+  hiddenCrumbs = [];
+  for (let i = 0; i < 30; i++) {
+    hiddenCrumbs.push({ x: rndInt(100, WORLD_W - 100), y: rndInt(100, WORLD_H - 100), w: 20, h: 20 });
+  }
+  enemies = [];
+  for (let i = 0; i < 6; i++) {
+    enemies.push(new Enemy(rndInt(200, WORLD_W - 200), rndInt(200, WORLD_H - 200)));
+  }
+  powerups = [];
+  for (let i = 0; i < 8; i++) {
+    powerups.push(new PowerUp(rndInt(150, WORLD_W - 150), rndInt(150, WORLD_H - 150), choice(["speed", "shield", "heal"])));
+  }
+  feathers = makeFeathers();
+  keyItem = makeKey();
+  eliteGuards = makeEliteGuards();
+}
+newGame();
+
+let questStage = 0;
+let crumbsCollected = 0;
+let feathersCollected = 0;
+let keyCollected = false;
+let score = 0;
+let kiwiHp = 200, kiwiMaxHp = 200;
+let kiwiStateTimer = 90;
+let kiwiVulnerable = false;
+let combatProjectiles = [];
+
+let state = "MENU"; // MENU, PLAY, COMBAT, GAME_OVER, VICTORY
+let paused = false;
+
+const merchant = { x: 600, y: 300, w: 50, h: 50 };
+const kiwiNpc = { x: 900, y: 900, w: 60, h: 60 };
+const mom = { x: NEST_X + NEST_W / 2 - 30, y: NEST_Y + 40, w: 60, h: 60 };
+
+let dialogueText = "";
+let dialogueTimer = 0;
+function showDialogue(text) { dialogueText = text; dialogueTimer = 180; }
+
+function resetGame() {
+  newGame();
+  questStage = 0; crumbsCollected = 0; feathersCollected = 0; keyCollected = false;
+  score = 0; kiwiHp = kiwiMaxHp;
+  combatProjectiles = [];
+  state = "PLAY";
+}
+
+// ============================================================
+// STEROWANIE DOTYKOWE (joystick + przyciski)
+// ============================================================
+const input = { x: 0, y: 0 }; // wektor ruchu z joysticka / klawiatury
+
+const joystick = {
+  active: false, pointerId: null,
+  baseX: 0, baseY: 0, knobX: 0, knobY: 0,
+  outerR: 65, knobR: 32,
+};
+function layoutJoystick() { joystick.baseX = 120; joystick.baseY = H - 150; joystick.knobX = joystick.baseX; joystick.knobY = joystick.baseY; }
+layoutJoystick();
+
+const btnAttack = { x: 0, y: 0, r: 48, pressed: false, label: "ATAK" };
+const btnInteract = { x: 0, y: 0, r: 40, pressed: false, label: "E" };
+const btnPause = { x: 0, y: 0, w: 46, h: 46, label: "II" };
+function layoutButtons() {
+  btnAttack.x = W - 90; btnAttack.y = H - 150;
+  btnInteract.x = W - 195; btnInteract.y = H - 95;
+  btnPause.x = W - 60; btnPause.y = 16;
+}
+layoutButtons();
+
+let startBtnRect = {}, restartBtnRect = {};
+function layoutMenuButtons() {
+  startBtnRect = { x: W / 2 - 110, y: H / 2 + 40, w: 220, h: 64 };
+  restartBtnRect = { x: W / 2 - 130, y: H / 2 + 60, w: 260, h: 64 };
+}
+layoutMenuButtons();
+
+const origResize = resize;
+window.addEventListener("resize", () => { layoutJoystick(); layoutButtons(); layoutMenuButtons(); });
+
+function dist2(ax, ay, bx, by) { return Math.hypot(ax - bx, ay - by); }
+function pointInRect(px, py, r) { return px >= r.x && px <= r.x + r.w && py >= r.y && py <= r.y + r.h; }
+
+function handleAttack() {
+  if (state === "COMBAT") {
+    if (kiwiVulnerable) {
+      kiwiHp -= 12; score += 5;
+      spawnParticles(W / 2, H / 2 - 50, COLORS.Y, 8);
+      if (kiwiHp <= 0) {
+        state = "PLAY"; questStage = 5; score += 100;
+        showDialogue("Pokonales Kiwi! Znajdz 3 ukryte piora w rogach mapy!");
+      }
+    } else {
+      player.takeDamage(8);
+    }
+  }
+}
+
+function handleInteract() {
+  if (state !== "PLAY" || paused) return;
+  const pr = player.rect();
+  if (rectsOverlap(pr, merchant) && questStage === 2) {
+    questStage = 3;
+    showDialogue("Kupiec: Znajdz jeszcze wiecej okruszkow!");
+  } else if (rectsOverlap(pr, merchant) && questStage === 6) {
+    questStage = 7;
+    showDialogue("Kupiec: Mapa wskazuje klucz - strzeze go cos duzego...");
+  }
+  if (rectsOverlap(pr, kiwiNpc) && questStage === 4) {
+    state = "COMBAT"; kiwiHp = kiwiMaxHp; combatProjectiles = [];
+  }
+  if (rectsOverlap(pr, mom) && questStage === 8) {
+    state = "VICTORY";
+  } else if (rectsOverlap(pr, mom) && questStage < 8) {
+    showDialogue("Brama jest zamknieta! Potrzebujesz klucza.");
+  }
+}
+
+function togglePause() {
+  if (state === "PLAY") paused = !paused;
+}
+
+// Pointer events - obsluguje mysz (test na komputerze) i dotyk (telefon)
+const pointers = {}; // id -> {control}
+
+canvas.addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  const rect = canvas.getBoundingClientRect();
+  const px = e.clientX - rect.left, py = e.clientY - rect.top;
+
+  if (state === "MENU") {
+    if (pointInRect(px, py, startBtnRect)) { state = "PLAY"; }
+    return;
+  }
+  if (state === "GAME_OVER" || state === "VICTORY") {
+    if (pointInRect(px, py, restartBtnRect)) { resetGame(); }
+    return;
+  }
+
+  // pauza
+  if (px >= btnPause.x && px <= btnPause.x + btnPause.w && py >= btnPause.y && py <= btnPause.y + btnPause.h) {
+    togglePause();
+    pointers[e.pointerId] = { control: "pause" };
+    return;
+  }
+
+  if (paused) return;
+
+  // atak
+  if (dist2(px, py, btnAttack.x, btnAttack.y) <= btnAttack.r) {
+    btnAttack.pressed = true;
+    handleAttack();
+    pointers[e.pointerId] = { control: "attack" };
+    return;
+  }
+  // interakcja
+  if (dist2(px, py, btnInteract.x, btnInteract.y) <= btnInteract.r) {
+    btnInteract.pressed = true;
+    handleInteract();
+    pointers[e.pointerId] = { control: "interact" };
+    return;
+  }
+  // joystick (lewa dolna strefa ekranu)
+  if (state === "PLAY" && dist2(px, py, joystick.baseX, joystick.baseY) <= joystick.outerR + 40) {
+    joystick.active = true; joystick.pointerId = e.pointerId;
+    pointers[e.pointerId] = { control: "joystick" };
+    updateJoystick(px, py);
+  }
+});
+
+canvas.addEventListener("pointermove", (e) => {
+  const rect = canvas.getBoundingClientRect();
+  const px = e.clientX - rect.left, py = e.clientY - rect.top;
+  const p = pointers[e.pointerId];
+  if (p && p.control === "joystick") {
+    updateJoystick(px, py);
+  }
+});
+
+function endPointer(e) {
+  const p = pointers[e.pointerId];
+  if (p) {
+    if (p.control === "joystick") {
+      joystick.active = false; joystick.pointerId = null;
+      joystick.knobX = joystick.baseX; joystick.knobY = joystick.baseY;
+      input.x = 0; input.y = 0;
+    }
+    if (p.control === "attack") btnAttack.pressed = false;
+    if (p.control === "interact") btnInteract.pressed = false;
+    delete pointers[e.pointerId];
+  }
+}
+canvas.addEventListener("pointerup", endPointer);
+canvas.addEventListener("pointercancel", endPointer);
+window.addEventListener("pointerup", endPointer);
+
+function updateJoystick(px, py) {
+  let dx = px - joystick.baseX, dy = py - joystick.baseY;
+  const len = Math.hypot(dx, dy);
+  if (len > joystick.outerR) { dx = dx / len * joystick.outerR; dy = dy / len * joystick.outerR; }
+  joystick.knobX = joystick.baseX + dx; joystick.knobY = joystick.baseY + dy;
+  input.x = dx / joystick.outerR; input.y = dy / joystick.outerR;
+}
+
+// Klawiatura - zapasowo (przydatne przy testach na komputerze)
+const keys = {};
+window.addEventListener("keydown", (e) => {
+  keys[e.code] = true;
+  if (state === "MENU" && e.code === "Enter") state = "PLAY";
+  if ((state === "GAME_OVER" || state === "VICTORY") && (e.code === "KeyR")) resetGame();
+  if (state === "PLAY" && e.code === "KeyP") togglePause();
+  if (state === "PLAY" && !paused && e.code === "KeyE") handleInteract();
+  if (e.code === "Space") handleAttack();
+});
+window.addEventListener("keyup", (e) => { keys[e.code] = false; });
+
+function keyboardVector() {
+  let dx = 0, dy = 0;
+  if (keys["ArrowLeft"] || keys["KeyA"]) dx -= 1;
+  if (keys["ArrowRight"] || keys["KeyD"]) dx += 1;
+  if (keys["ArrowUp"] || keys["KeyW"]) dy -= 1;
+  if (keys["ArrowDown"] || keys["KeyS"]) dy += 1;
+  const len = Math.hypot(dx, dy);
+  if (len > 0) { dx /= len; dy /= len; }
+  return { x: dx, y: dy };
+}
+
+// ============================================================
+// AKTUALIZACJA (STAŁY KROK 60 FPS - jak clock.tick(60) w pygame)
+// ============================================================
+function update() {
+  const gateActive = questStage < 8;
+  const allSolid = walls.concat(obstacles, nestWalls, gateActive ? gate : []);
+
+  if (state === "PLAY" && !paused) {
+    const kb = keyboardVector();
+    const mv = { x: (input.x || 0) + kb.x, y: (input.y || 0) + kb.y };
+    const mlen = Math.hypot(mv.x, mv.y);
+    if (mlen > 1) { mv.x /= mlen; mv.y /= mlen; }
+
+    player.move(mv, allSolid);
+    player.updateTimers();
+
+    for (let i = hiddenCrumbs.length - 1; i >= 0; i--) {
+      const c = hiddenCrumbs[i];
+      if (rectsOverlap(player.rect(), c)) {
+        hiddenCrumbs.splice(i, 1);
+        crumbsCollected++; score += 10;
+        spawnParticles(c.x + 10, c.y + 10, COLORS.Y, 8);
+        spawnText(c.x + 10, c.y + 10, "+10", COLORS.Y);
+        if (questStage === 1 && crumbsCollected >= 3) { questStage = 2; showDialogue("Znajdz kupca, aby kontynuowac!"); }
+        if (questStage === 0) { questStage = 1; showDialogue("Zbierz 3 okruszki chleba!"); }
+        if (questStage === 3 && crumbsCollected >= 10) { questStage = 4; showDialogue("Odwiedz Kiwi, aby stoczyc walke!"); }
+      }
+    }
+
+    if (questStage === 5) {
+      for (let i = feathers.length - 1; i >= 0; i--) {
+        const f = feathers[i];
+        if (rectsOverlap(player.rect(), f)) {
+          feathers.splice(i, 1);
+          feathersCollected++; score += 25;
+          spawnParticles(f.x + 14, f.y + 14, COLORS.W, 10);
+          spawnText(f.x + 14, f.y + 14, "PIORO!", COLORS.W);
+          if (feathersCollected >= 3) { questStage = 6; showDialogue("Zebrales wszystkie piora! Wroc do kupca!"); }
+        }
+      }
+    }
+
+    if (questStage === 7 && !keyCollected && keyItem) {
+      if (rectsOverlap(player.rect(), keyItem)) {
+        keyCollected = true; keyItem = null; questStage = 8; score += 50;
+        spawnParticles(player.x + 25, player.y + 25, COLORS.Y, 16);
+        spawnText(player.x + 25, player.y + 25, "KLUCZ ZDOBYTY!", COLORS.Y);
+        showDialogue("Brama do gniazda mamy jest teraz otwarta!");
+      }
+    }
+
+    for (let i = powerups.length - 1; i >= 0; i--) {
+      const p = powerups[i];
+      if (rectsOverlap(player.rect(), p.rect())) {
+        powerups.splice(i, 1);
+        if (p.kind === "speed") { player.speedBoostTimer = 300; spawnText(p.x, p.y, "SPEED UP!", COLORS.Y); }
+        else if (p.kind === "shield") { player.shieldActive = true; spawnText(p.x, p.y, "SHIELD!", COLORS.BLU); }
+        else if (p.kind === "heal") { player.hp = Math.min(player.maxHp, player.hp + 25); spawnText(p.x, p.y, "+25 HP", COLORS.R); }
+        spawnParticles(p.x + 15, p.y + 15, COLORS.PUR, 10);
+      }
+    }
+
+    for (const e of enemies) e.update(player, allSolid);
+    if (questStage === 7 && !keyCollected) {
+      for (const g of eliteGuards) g.update(player, allSolid);
+    }
+
+    if (dialogueTimer > 0) dialogueTimer--;
+    if (player.hp <= 0) state = "GAME_OVER";
+  } else if (state === "COMBAT") {
+    kiwiStateTimer--;
+    if (kiwiStateTimer <= 0) {
+      kiwiVulnerable = !kiwiVulnerable;
+      kiwiStateTimer = kiwiVulnerable ? 90 : 120;
+      if (!kiwiVulnerable) {
+        const cx = W / 2, cy = H / 2 - 50;
+        for (let ang = 0; ang < 360; ang += 45) {
+          const rad = ang * Math.PI / 180;
+          combatProjectiles.push(new Projectile(cx, cy, Math.cos(rad) * 5, Math.sin(rad) * 5));
+        }
+      }
+    }
+    const playerCombatRect = { x: W / 2 - 25, y: H - 150, w: 50, h: 50 };
+    for (let i = combatProjectiles.length - 1; i >= 0; i--) {
+      const proj = combatProjectiles[i];
+      proj.update();
+      if (proj.life <= 0 || proj.x < 0 || proj.x > W || proj.y < 0 || proj.y > H) {
+        combatProjectiles.splice(i, 1); continue;
+      }
+      if (rectsOverlap(proj.rect(), playerCombatRect)) {
+        combatProjectiles.splice(i, 1);
+        player.takeDamage(10);
+      }
+    }
+    if (player.hp <= 0) state = "GAME_OVER";
+  }
+}
+
+// ============================================================
+// RYSOWANIE PRZYCISKOW DOTYKOWYCH
+// ============================================================
+function drawTouchControls() {
+  // joystick
+  ctx.save();
+  ctx.globalAlpha = 0.55;
+  ctx.fillStyle = "rgba(0,0,0,0.35)";
+  ctx.beginPath(); ctx.arc(joystick.baseX, joystick.baseY, joystick.outerR, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = "#ffffff"; ctx.lineWidth = 3; ctx.stroke();
+  ctx.globalAlpha = 0.85;
+  ctx.fillStyle = COLORS.Y;
+  ctx.beginPath(); ctx.arc(joystick.knobX, joystick.knobY, joystick.knobR, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = "#000"; ctx.lineWidth = 2; ctx.stroke();
+  ctx.restore();
+
+  // przycisk atak
+  ctx.save();
+  ctx.globalAlpha = btnAttack.pressed ? 0.95 : 0.6;
+  ctx.fillStyle = COLORS.R;
+  ctx.beginPath(); ctx.arc(btnAttack.x, btnAttack.y, btnAttack.r, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 3; ctx.stroke();
+  ctx.fillStyle = "#fff";
+  ctx.font = "bold 16px 'Courier New', monospace";
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText(btnAttack.label, btnAttack.x, btnAttack.y);
+  ctx.restore();
+
+  // przycisk interakcji
+  ctx.save();
+  ctx.globalAlpha = btnInteract.pressed ? 0.95 : 0.6;
+  ctx.fillStyle = COLORS.M;
+  ctx.beginPath(); ctx.arc(btnInteract.x, btnInteract.y, btnInteract.r, 0, Math.PI * 2); ctx.fill();
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 3; ctx.stroke();
+  ctx.fillStyle = "#000";
+  ctx.font = "bold 22px 'Courier New', monospace";
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText(btnInteract.label, btnInteract.x, btnInteract.y);
+  ctx.restore();
+
+  // przycisk pauzy
+  ctx.save();
+  ctx.globalAlpha = 0.65;
+  ctx.fillStyle = "rgba(0,0,0,0.5)";
+  ctx.fillRect(btnPause.x, btnPause.y, btnPause.w, btnPause.h);
+  ctx.strokeStyle = "#fff"; ctx.lineWidth = 2;
+  ctx.strokeRect(btnPause.x, btnPause.y, btnPause.w, btnPause.h);
+  ctx.fillStyle = "#fff";
+  ctx.font = "bold 18px 'Courier New', monospace";
+  ctx.textAlign = "center"; ctx.textBaseline = "middle";
+  ctx.fillText(btnPause.label, btnPause.x + btnPause.w / 2, btnPause.y + btnPause.h / 2);
+  ctx.restore();
+  ctx.textAlign = "start"; ctx.textBaseline = "alphabetic";
+}
+
+// ============================================================
+// RYSOWANIE
+// ============================================================
+function render() {
+  const [shakeX, shakeY] = getShakeOffset();
+  ctx.clearRect(0, 0, W, H);
+  ctx.fillStyle = "#141414";
+  ctx.fillRect(0, 0, W, H);
+
+  if (state === "MENU") {
+    ctx.fillStyle = COLORS.Y;
+    ctx.font = "bold 46px 'Courier New', monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("PIGEON RPG", W / 2, H / 2 - 90);
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 18px 'Courier New', monospace";
+    ctx.fillText("THE WITCHER EDITION - MOBILE", W / 2, H / 2 - 50);
+    ctx.font = "bold 14px 'Courier New', monospace";
+    ctx.fillStyle = "#b4b4b4";
+    ctx.fillText("Joystick: ruch  |  E: interakcja  |  ATAK: walka  |  II: pauza", W / 2, H / 2 - 10);
+
+    ctx.fillStyle = COLORS.GR;
+    ctx.fillRect(startBtnRect.x, startBtnRect.y, startBtnRect.w, startBtnRect.h);
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 3;
+    ctx.strokeRect(startBtnRect.x, startBtnRect.y, startBtnRect.w, startBtnRect.h);
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 24px 'Courier New', monospace";
+    ctx.textBaseline = "middle";
+    ctx.fillText("START", startBtnRect.x + startBtnRect.w / 2, startBtnRect.y + startBtnRect.h / 2);
+    ctx.textBaseline = "alphabetic";
+    ctx.textAlign = "start";
+  } else if (state === "PLAY") {
+    const camX = clamp(player.x + player.w / 2 - W / 2, 0, WORLD_W - W) + shakeX;
+    const camY = clamp(player.y + player.h / 2 - H / 2, 0, WORLD_H - H) + shakeY;
+
+    const startTx = Math.floor(camX / TILE_SIZE);
+    const startTy = Math.floor(camY / TILE_SIZE);
+    const tilesX = Math.ceil(W / TILE_SIZE) + 2;
+    const tilesY = Math.ceil(H / TILE_SIZE) + 2;
+    for (let ty = startTy; ty < startTy + tilesY; ty++) {
+      for (let tx = startTx; tx < startTx + tilesX; tx++) {
+        ctx.drawImage(imgGrass, tx * TILE_SIZE - camX, ty * TILE_SIZE - camY);
+      }
+    }
+
+    ctx.fillStyle = "#5a4632";
+    for (const o of obstacles) ctx.fillRect(o.x - camX, o.y - camY, o.w, o.h);
+    for (const nw of nestWalls) ctx.fillRect(nw.x - camX, nw.y - camY, nw.w, nw.h);
+
+    if (questStage < 8) {
+      for (const gw of gate) {
+        ctx.fillStyle = COLORS.O;
+        ctx.fillRect(gw.x - camX, gw.y - camY, gw.w, gw.h);
+        ctx.strokeStyle = COLORS.B; ctx.lineWidth = 2;
+        ctx.strokeRect(gw.x - camX, gw.y - camY, gw.w, gw.h);
+      }
+    }
+
+    for (const c of hiddenCrumbs) ctx.drawImage(imgCrumb, c.x - camX, c.y - camY);
+
+    if (questStage === 5) {
+      for (const f of feathers) ctx.drawImage(imgFeather, f.x - camX, f.y - camY);
+    }
+    if (questStage === 7 && !keyCollected && keyItem) {
+      ctx.drawImage(imgKey, keyItem.x - camX, keyItem.y - camY);
+      for (const g of eliteGuards) ctx.drawImage(imgRatElite, g.x - camX, g.y - camY);
+    }
+
+    for (const p of powerups) p.draw(camX, camY);
+
+    ctx.fillStyle = COLORS.M; ctx.fillRect(merchant.x - camX, merchant.y - camY, merchant.w, merchant.h);
+    ctx.fillStyle = COLORS.K; ctx.fillRect(kiwiNpc.x - camX, kiwiNpc.y - camY, kiwiNpc.w, kiwiNpc.h);
+    ctx.fillStyle = "#ffc8dc"; ctx.fillRect(mom.x - camX, mom.y - camY, mom.w, mom.h);
+
+    for (const e of enemies) {
+      ctx.drawImage(imgRat, e.x - camX, e.y - camY);
+      if (e.hitFlash > 0) {
+        ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = 0.4;
+        ctx.fillStyle = "#ffffff";
+        ctx.fillRect(e.x - camX, e.y - camY, e.w, e.h);
+        ctx.restore();
+      }
+    }
+
+    const bobOffset = Math.sin(player.bob) * 4;
+    const blink = player.invincibleTimer > 0 ? (player.invincibleTimer % 10 < 5) : true;
+    if (blink) {
+      const px = player.x - camX, py = player.y - camY + bobOffset;
+      ctx.save();
+      if (player.facing < 0) {
+        ctx.translate(px - 10 + imgPigeon.width, py - 15);
+        ctx.scale(-1, 1);
+        ctx.drawImage(imgPigeon, 0, 0);
+      } else {
+        ctx.drawImage(imgPigeon, px - 10, py - 15);
+      }
+      ctx.restore();
+      if (player.shieldActive) {
+        ctx.strokeStyle = COLORS.BLU; ctx.lineWidth = 3;
+        ctx.beginPath();
+        ctx.arc(player.x + player.w / 2 - camX, player.y + player.h / 2 - camY, 40, 0, Math.PI * 2);
+        ctx.stroke();
+      }
+    }
+
+    // UI
+    ctx.fillStyle = "rgba(0,0,0,0.5)";
+    ctx.fillRect(10, 10, 300, 100);
+    drawBar(20, 20, 190, 18, player.hp, player.maxHp, COLORS.R);
+    ctx.fillStyle = "#fff"; ctx.font = "bold 15px 'Courier New', monospace";
+    ctx.fillText(`HP: ${player.hp}/${player.maxHp}`, 220, 34);
+    ctx.font = "bold 13px 'Courier New', monospace";
+    ctx.fillText(`Etap: ${questStage}  Okruszki: ${crumbsCollected}  Wynik: ${score}`, 20, 60);
+    if (questStage === 5) { ctx.fillText(`Piora: ${feathersCollected}/3`, 20, 78); }
+    if (questStage === 7) {
+      ctx.fillStyle = COLORS.Y;
+      ctx.fillText(keyCollected ? "Klucz: ZDOBYTY" : "Klucz: nie znaleziono", 20, 78);
+    }
+    if (player.speedBoostTimer > 0) { ctx.fillStyle = COLORS.Y; ctx.fillText("SPEED BOOST!", 20, 96); }
+    if (player.shieldActive) { ctx.fillStyle = COLORS.BLU; ctx.fillText("TARCZA AKTYWNA", 150, 96); }
+
+    if (dialogueTimer > 0) {
+      ctx.fillStyle = "rgba(0,0,0,0.7)";
+      const bw = Math.min(700, W - 40);
+      ctx.fillRect(W / 2 - bw / 2, H - 230, bw, 55);
+      ctx.fillStyle = COLORS.Y;
+      ctx.font = "bold 16px 'Courier New', monospace";
+      ctx.textAlign = "center";
+      ctx.fillText(dialogueText, W / 2, H - 200);
+      ctx.textAlign = "start";
+    }
+
+    if (paused) {
+      ctx.fillStyle = "rgba(0,0,0,0.6)"; ctx.fillRect(0, 0, W, H);
+      ctx.fillStyle = "#fff"; ctx.font = "bold 40px 'Courier New', monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("PAUZA", W / 2, H / 2 - 10);
+      ctx.font = "bold 14px 'Courier New', monospace";
+      ctx.fillStyle = "#c8c8c8";
+      ctx.fillText("Dotknij przycisku II, aby wznowic", W / 2, H / 2 + 30);
+      ctx.textAlign = "start";
+    }
+
+    updateAndDrawParticles(camX, camY);
+    drawTouchControls();
+  } else if (state === "COMBAT") {
+    ctx.fillStyle = "#3c0f0f"; ctx.fillRect(0, 0, W, H);
+    const cx = W / 2, cy = H / 2 - 50;
+    ctx.drawImage(imgKiwi, cx - imgKiwi.width / 2, cy - imgKiwi.height / 2);
+    if (kiwiVulnerable) {
+      ctx.save(); ctx.globalCompositeOperation = "lighter"; ctx.globalAlpha = 0.35;
+      ctx.fillStyle = "#64ff64";
+      ctx.fillRect(cx - imgKiwi.width / 2, cy - imgKiwi.height / 2, imgKiwi.width, imgKiwi.height);
+      ctx.restore();
+    }
+
+    ctx.fillStyle = COLORS.O;
+    for (const proj of combatProjectiles) {
+      ctx.beginPath(); ctx.arc(proj.x, proj.y, proj.radius, 0, Math.PI * 2); ctx.fill();
+    }
+
+    const playerCombatRect = { x: W / 2 - 25, y: H - 150, w: 50, h: 50 };
+    ctx.fillStyle = "#fff";
+    ctx.fillRect(playerCombatRect.x, playerCombatRect.y, playerCombatRect.w, playerCombatRect.h);
+
+    drawBar(W / 2 - 150, 60, 300, 22, kiwiHp, kiwiMaxHp, COLORS.R);
+    ctx.fillStyle = "#fff"; ctx.font = "bold 20px 'Courier New', monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("KIWI BOSS", W / 2, 50);
+
+    drawBar(20, H - 40, 190, 18, player.hp, player.maxHp, COLORS.R);
+
+    const status = kiwiVulnerable ? "ATAKUJ TERAZ! (ATAK)" : "UNIKAJ! CZEKAJ!";
+    ctx.fillStyle = kiwiVulnerable ? COLORS.Y : COLORS.R;
+    ctx.font = "bold 20px 'Courier New', monospace";
+    ctx.fillText(status, W / 2, H - 180);
+    ctx.textAlign = "start";
+
+    updateAndDrawParticles(0, 0);
+    drawTouchControls();
+  } else if (state === "GAME_OVER" || state === "VICTORY") {
+    const win = state === "VICTORY";
+    ctx.fillStyle = win ? COLORS.Y : COLORS.R;
+    ctx.font = "bold 42px 'Courier New', monospace";
+    ctx.textAlign = "center";
+    ctx.fillText(win ? "WYGRANA!" : "KONIEC GRY", W / 2, H / 2 - 60);
+    ctx.fillStyle = "#fff";
+    ctx.font = "bold 20px 'Courier New', monospace";
+    ctx.fillText(`Wynik koncowy: ${score}`, W / 2, H / 2 - 10);
+
+    ctx.fillStyle = win ? COLORS.GR : COLORS.C;
+    ctx.fillRect(restartBtnRect.x, restartBtnRect.y, restartBtnRect.w, restartBtnRect.h);
+    ctx.strokeStyle = "#fff"; ctx.lineWidth = 3;
+    ctx.strokeRect(restartBtnRect.x, restartBtnRect.y, restartBtnRect.w, restartBtnRect.h);
+    ctx.fillStyle = "#fff"; ctx.font = "bold 20px 'Courier New', monospace";
+    ctx.textBaseline = "middle";
+    ctx.fillText("ZAGRAJ PONOWNIE", restartBtnRect.x + restartBtnRect.w / 2, restartBtnRect.y + restartBtnRect.h / 2);
+    ctx.textBaseline = "alphabetic";
+    ctx.textAlign = "start";
+  }
+}
+
+// ============================================================
+// PĘTLA GRY - stały krok 60 FPS (jak clock.tick(60) w pygame)
+// ============================================================
+const STEP = 1000 / 60;
+let lastTime = performance.now();
+let accumulator = 0;
+
+function loop(now) {
+  requestAnimationFrame(loop);
+  let delta = now - lastTime;
+  lastTime = now;
+  if (delta > 250) delta = 250;
+  accumulator += delta;
+  while (accumulator >= STEP) {
+    update();
+    accumulator -= STEP;
+  }
+  render();
+}
+requestAnimationFrame(loop);
+
+})();
+</script>
+</body>
+</html>
